@@ -242,6 +242,9 @@ func (r *entryReconciler) reconcile(ctx context.Context) {
 				if outdatedFields := getOutdatedEntryFields(preferredEntry.Entry, s.Current[0], unsupportedFields); len(outdatedFields) != 0 {
 					// Current field does not match. Nothing to do.
 					toUpdate = append(toUpdate, preferredEntry)
+				} else {
+					// The entry is already on the server and up to date.
+					preferredEntry.By.IncrementEntrySuccess()
 				}
 				s.Current = s.Current[1:]
 			}
@@ -657,6 +660,7 @@ func (r *entryReconciler) updateEntries(ctx context.Context, declaredEntries []d
 		switch status.Code {
 		case codes.OK:
 			log.Info("Updated entry", entryLogFields(declaredEntries[i].Entry)...)
+			declaredEntries[i].By.IncrementEntrySuccess()
 		default:
 			declaredEntries[i].By.IncrementEntryFailures()
 			log.Error(status.Err(), "Failed to update entry", entryLogFields(declaredEntries[i].Entry)...)
