@@ -31,7 +31,6 @@ import (
 	"time"
 
 	"github.com/go-logr/logr"
-	"github.com/google/uuid"
 	lru "github.com/hashicorp/golang-lru/v2"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/spiffe/go-spiffe/v2/spiffeid"
@@ -98,6 +97,9 @@ type ReconcilerConfig struct {
 const (
 	// defaultEntryRenderCacheSize is the default size for the LRU cache
 	defaultEntryRenderCacheSize = 300000
+
+	// maxEntryIDLength is the maximum length of a SPIRE entry ID
+	maxEntryIDLength = 255
 )
 
 func Reconciler(config ReconcilerConfig) reconciler.Reconciler {
@@ -216,7 +218,7 @@ func (r *entryReconciler) reconcile(ctx context.Context) {
 	var toCreate []declaredEntry
 	var toUpdate []declaredEntry
 
-	for _, s := range state {
+	for key, s := range state {
 		// Sort declared entries.
 		sortDeclaredEntriesByPreference(s.Declared)
 		if len(s.Declared) > 0 {
@@ -233,8 +235,12 @@ func (r *entryReconciler) reconcile(ctx context.Context) {
 			// drop the current entry from the list so it isn't added to the
 			// "to delete" list.
 			if len(s.Current) == 0 {
-				if preferredEntry.Entry.ID == "" && r.config.EntryIDPrefix != "" {
-					preferredEntry.Entry.ID = fmt.Sprintf("%s%s", r.config.EntryIDPrefix, uuid.New())
+				if preferredEntry.Entry.ID == "" {
+					id := fmt.Sprintf("%s%s", r.config.EntryIDPrefix, key)
+					if len(id) > maxEntryIDLength {
+						id = id[:maxEntryIDLength]
+					}
+					preferredEntry.Entry.ID = id
 				}
 				toCreate = append(toCreate, preferredEntry)
 			} else {
