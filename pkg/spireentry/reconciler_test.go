@@ -1,14 +1,23 @@
 package spireentry
 
 import (
+	"context"
 	"errors"
+	"regexp"
+	"strings"
 	"testing"
 
 	"github.com/spiffe/go-spiffe/v2/spiffeid"
+	spirev1alpha1 "github.com/spiffe/spire-controller-manager/api/v1alpha1"
+	"github.com/spiffe/spire-controller-manager/pkg/metrics"
 	"github.com/spiffe/spire-controller-manager/pkg/spireapi"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc/codes"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
 
 func TestMakeEntryKey(t *testing.T) {
@@ -167,4 +176,178 @@ func TestIsCRDNotInstalledErr(t *testing.T) {
 			require.Equal(t, tc.expected, isCRDNotInstalledErr(tc.err))
 		})
 	}
+}
+
+type fakeEntryClient struct {
+	entries []spireapi.Entry
+	created []spireapi.Entry
+	updated []spireapi.Entry
+	deleted []string
+}
+
+func (f *fakeEntryClient) ListEntries(_ context.Context) ([]spireapi.Entry, error) {
+	return append([]spireapi.Entry(nil), f.entries...), nil
+}
+
+func (f *fakeEntryClient) CreateEntries(_ context.Context, entries []spireapi.Entry) ([]spireapi.Status, error) {
+	statuses := make([]spireapi.Status, len(entries))
+	for i, e := range entries {
+		f.entries = append(f.entries, e)
+		f.created = append(f.created, e)
+		statuses[i] = spireapi.Status{Code: codes.OK}
+	}
+	return statuses, nil
+}
+
+func (f *fakeEntryClient) UpdateEntries(_ context.Context, entries []spireapi.Entry) ([]spireapi.Status, error) {
+	statuses := make([]spireapi.Status, len(entries))
+	for i, updated := range entries {
+		for j := range f.entries {
+			if f.entries[j].ID == updated.ID {
+				f.entries[j] = updated
+				break
+			}
+		}
+		f.updated = append(f.updated, updated)
+		statuses[i] = spireapi.Status{Code: codes.OK}
+	}
+	return statuses, nil
+}
+
+func (f *fakeEntryClient) DeleteEntries(_ context.Context, entryIDs []string) ([]spireapi.Status, error) {
+	statuses := make([]spireapi.Status, len(entryIDs))
+	for i, id := range entryIDs {
+		f.deleted = append(f.deleted, id)
+		statuses[i] = spireapi.Status{Code: codes.OK}
+	}
+	return statuses, nil
+}
+
+func (f *fakeEntryClient) GetUnsupportedFields(_ context.Context, _ string) (map[spireapi.Field]struct{}, error) {
+	return map[spireapi.Field]struct{}{}, nil
+}
+
+func TestReconcileDeterministicHashEntryIDs(t *testing.T) {
+	validIDRe := regexp.MustCompile(`^[0-9A-Za-z._-]+$`)
+	scheme := runtime.NewScheme()
+	require.NoError(t, spirev1alpha1.AddToScheme(scheme))
+
+	td := spiffeid.RequireTrustDomainFromString("domain.test")
+	staticEntries := []runtime.Object{
+		&spirev1alpha1.ClusterStaticEntry{
+			ObjectMeta: metav1.ObjectMeta{Name: "app-ns-a"},
+			Spec: spirev1alpha1.ClusterStaticEntrySpec{
+				SPIFFEID:  "spiffe://domain.test/ns/test-ns/sa/app",
+				ParentID:  "spiffe://domain.test/spire/server",
+				Selectors: []string{"k8s:ns:test-ns", "k8s:sa:app"},
+				DNSNames:  []string{"app.test-ns.svc"},
+			},
+		},
+		&spirev1alpha1.ClusterStaticEntry{
+			ObjectMeta: metav1.ObjectMeta{Name: "app-diff-selector"},
+			Spec: spirev1alpha1.ClusterStaticEntrySpec{
+				SPIFFEID:  "spiffe://domain.test/ns/test-ns/sa/app",
+				ParentID:  "spiffe://domain.test/spire/server",
+				Selectors: []string{"k8s:ns:test-ns", "k8s:sa:app", "k8s:pod-label:role:canary"},
+			},
+		},
+		&spirev1alpha1.ClusterStaticEntry{
+			ObjectMeta: metav1.ObjectMeta{Name: "app-diff-parent"},
+			Spec: spirev1alpha1.ClusterStaticEntrySpec{
+				SPIFFEID:  "spiffe://domain.test/ns/test-ns/sa/app",
+				ParentID:  "spiffe://domain.test/spire/agent/other",
+				Selectors: []string{"k8s:ns:test-ns", "k8s:sa:app"},
+			},
+		},
+	}
+
+	newReconciler := func(entryClient spireapi.EntryClient, prefix string, objs ...runtime.Object) *entryReconciler {
+		k8sClient := fake.NewClientBuilder().
+			WithScheme(scheme).
+			WithRuntimeObjects(objs...).
+			WithStatusSubresource(&spirev1alpha1.ClusterStaticEntry{}).
+			Build()
+		return &entryReconciler{
+			config: ReconcilerConfig{
+				TrustDomain:    td,
+				EntryClient:    entryClient,
+				K8sClient:      k8sClient,
+				WatchClassless: true,
+				EntryIDPrefix:  prefix,
+				Reconcile: spirev1alpha1.ReconcileConfig{
+					ClusterStaticEntries: true,
+				},
+			},
+			promCounter: metrics.PromCounters,
+		}
+	}
+
+	t.Run("prefixed entries are deterministic across reconcilers and preserve ID on update", func(t *testing.T) {
+		const prefix = "my-prefix."
+		clientA := &fakeEntryClient{}
+		clientB := &fakeEntryClient{}
+		recA := newReconciler(clientA, prefix, staticEntries...)
+		recB := newReconciler(clientB, prefix, staticEntries...)
+
+		recA.reconcile(context.Background())
+		recB.reconcile(context.Background())
+
+		require.Len(t, clientA.created, 3)
+		require.Len(t, clientB.created, 3)
+
+		idsA := map[entryKey]string{}
+		idsB := map[entryKey]string{}
+		seenA := map[string]struct{}{}
+		for _, e := range clientA.created {
+			require.Equal(t, prefix+string(makeEntryKey(e)), e.ID)
+			require.Regexp(t, validIDRe, e.ID)
+			idsA[makeEntryKey(e)] = e.ID
+			seenA[e.ID] = struct{}{}
+		}
+		for _, e := range clientB.created {
+			idsB[makeEntryKey(e)] = e.ID
+		}
+
+		require.Len(t, seenA, 3)
+		require.Equal(t, idsA, idsB)
+
+		updatedObj := staticEntries[0].(*spirev1alpha1.ClusterStaticEntry).DeepCopy()
+		updatedObj.Spec.DNSNames = []string{"app.test-ns.svc", "app-v2.test-ns.svc"}
+		clientA.created = nil
+		clientA.updated = nil
+		clientA.deleted = nil
+		recUpdate := newReconciler(clientA, prefix, updatedObj, staticEntries[1], staticEntries[2])
+		recUpdate.reconcile(context.Background())
+
+		require.Empty(t, clientA.created)
+		require.Empty(t, clientA.deleted)
+		require.Len(t, clientA.updated, 1)
+		require.Equal(t, idsA[makeEntryKey(clientA.updated[0])], clientA.updated[0].ID)
+		require.Equal(t, []string{"app.test-ns.svc", "app-v2.test-ns.svc"}, clientA.updated[0].DNSNames)
+	})
+
+	t.Run("empty prefix uses 64-char sha256 entry key", func(t *testing.T) {
+		client := &fakeEntryClient{}
+		rec := newReconciler(client, "", staticEntries[0])
+		rec.reconcile(context.Background())
+
+		require.Len(t, client.created, 1)
+		e := client.created[0]
+		require.Equal(t, string(makeEntryKey(e)), e.ID)
+		require.Len(t, e.ID, 64)
+		require.Regexp(t, validIDRe, e.ID)
+	})
+
+	t.Run("long prefix truncates entry ID to maxEntryIDLength", func(t *testing.T) {
+		longPrefix := strings.Repeat("a", 230) + "."
+		client := &fakeEntryClient{}
+		rec := newReconciler(client, longPrefix, staticEntries[0])
+		rec.reconcile(context.Background())
+
+		require.Len(t, client.created, 1)
+		e := client.created[0]
+		require.Len(t, e.ID, maxEntryIDLength)
+		require.True(t, strings.HasPrefix(e.ID, longPrefix))
+		require.Regexp(t, validIDRe, e.ID)
+	})
 }
