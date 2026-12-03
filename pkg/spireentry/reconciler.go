@@ -31,7 +31,6 @@ import (
 	"time"
 
 	"github.com/go-logr/logr"
-	"github.com/google/uuid"
 	lru "github.com/hashicorp/golang-lru/v2"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/spiffe/go-spiffe/v2/spiffeid"
@@ -98,6 +97,14 @@ type ReconcilerConfig struct {
 const (
 	// defaultEntryRenderCacheSize is the default size for the LRU cache
 	defaultEntryRenderCacheSize = 300000
+
+	// maxEntryIDLength is the maximum length of a SPIRE entry ID
+	maxEntryIDLength = 255
+
+	// minEntryIDHashLength is the minimum number of entry key characters kept
+	// when an entry ID is shortened to maxEntryIDLength. It matches the length
+	// of the UUIDs that entry IDs used before.
+	minEntryIDHashLength = 36
 )
 
 func Reconciler(config ReconcilerConfig) reconciler.Reconciler {
@@ -216,7 +223,7 @@ func (r *entryReconciler) reconcile(ctx context.Context) {
 	var toCreate []declaredEntry
 	var toUpdate []declaredEntry
 
-	for _, s := range state {
+	for key, s := range state {
 		// Sort declared entries.
 		sortDeclaredEntriesByPreference(s.Declared)
 		if len(s.Declared) > 0 {
@@ -233,8 +240,8 @@ func (r *entryReconciler) reconcile(ctx context.Context) {
 			// drop the current entry from the list so it isn't added to the
 			// "to delete" list.
 			if len(s.Current) == 0 {
-				if preferredEntry.Entry.ID == "" && r.config.EntryIDPrefix != "" {
-					preferredEntry.Entry.ID = fmt.Sprintf("%s%s", r.config.EntryIDPrefix, uuid.New())
+				if preferredEntry.Entry.ID == "" {
+					preferredEntry.Entry.ID = makeEntryID(r.config.EntryIDPrefix, key)
 				}
 				toCreate = append(toCreate, preferredEntry)
 			} else {
@@ -728,6 +735,20 @@ func makeEntryKey(entry spireapi.Entry) entryKey {
 	}
 	sum := h.Sum(nil)
 	return entryKey(hex.EncodeToString(sum))
+}
+
+// makeEntryID returns the ID for a new entry: the prefix followed by the entry
+// key. A non-empty prefix ends with "." (see addDotSuffix in cmd/main.go), and
+// the period counts toward maxEntryIDLength. If the ID is too long, only the
+// key is shortened, and only when at least minEntryIDHashLength key characters
+// remain. A prefix longer than 219 characters made prefix + UUID IDs too long
+// for SPIRE, so such IDs are left too long and still fail to be created.
+func makeEntryID(prefix string, key entryKey) string {
+	id := prefix + string(key)
+	if len(id) > maxEntryIDLength && len(prefix) <= maxEntryIDLength-minEntryIDHashLength {
+		id = id[:maxEntryIDLength]
+	}
+	return id
 }
 
 func sortSelectors(unsorted []spireapi.Selector) []spireapi.Selector {
