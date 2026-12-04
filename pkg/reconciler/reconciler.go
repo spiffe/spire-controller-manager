@@ -25,7 +25,9 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/log"
 )
 
-const EndpointUID string = "subsets.addresses.targetRef.uid"
+// EndpointUID is the name of the field index that maps Pod UIDs to the
+// EndpointSlices that reference them.
+const EndpointUID string = "endpoints.targetRef.uid"
 
 type Triggerer interface {
 	Trigger()

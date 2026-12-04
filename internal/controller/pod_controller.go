@@ -24,6 +24,7 @@ import (
 	"github.com/spiffe/spire-controller-manager/pkg/namespace"
 	"github.com/spiffe/spire-controller-manager/pkg/reconciler"
 	corev1 "k8s.io/api/core/v1"
+	discoveryv1 "k8s.io/api/discovery/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -45,7 +46,7 @@ type PodReconciler struct {
 // +kubebuilder:rbac:groups="",resources=namespaces,verbs=get;list;watch
 // +kubebuilder:rbac:groups="",resources=pods,verbs=get;list;watch
 // +kubebuilder:rbac:groups="",resources=nodes,verbs=get;list;watch
-// +kubebuilder:rbac:groups="",resources=endpoints,verbs=get;list;watch
+// +kubebuilder:rbac:groups=discovery.k8s.io,resources=endpointslices,verbs=get;list;watch
 // Required to patch webhook config with spire CA
 // +kubebuilder:rbac:groups=admissionregistration.k8s.io,resources=validatingwebhookconfigurations,verbs=get;list;patch;watch
 
@@ -64,29 +65,15 @@ func (r *PodReconciler) Reconcile(ctx context.Context, req ctrl.Request) (_ ctrl
 
 // SetupWithManager sets up the controller with the Manager.
 func (r *PodReconciler) SetupWithManager(ctx context.Context, mgr ctrl.Manager) error {
-	// Index endpoints by UID. Later when we reconcile the Pod this will make it easy to find the associated endpoints
-	// and auto populate DNS names.
-	err := mgr.GetFieldIndexer().IndexField(ctx, &corev1.Endpoints{}, reconciler.EndpointUID, func(rawObj client.Object) []string { //nolint: staticcheck // Refactor is going be done as part of a https://github.com/spiffe/spire-controller-manager/issues/554
-		endpoints, ok := rawObj.(*corev1.Endpoints) //nolint: staticcheck // Refactor is going be done as part of a https://github.com/spiffe/spire-controller-manager/issues/554
+	// Index EndpointSlices by the UIDs of the Pods they reference. Later when we reconcile the Pod this will make it
+	// easy to find the associated EndpointSlices and auto populate DNS names.
+	err := mgr.GetFieldIndexer().IndexField(ctx, &discoveryv1.EndpointSlice{}, reconciler.EndpointUID, func(rawObj client.Object) []string {
+		endpointSlice, ok := rawObj.(*discoveryv1.EndpointSlice)
 		if !ok {
-			log.FromContext(ctx).Error(nil, "unexpected type indexing fields", "type", fmt.Sprintf("%T", rawObj), "expecteed", "*corev1.Endpoints")
+			log.FromContext(ctx).Error(nil, "unexpected type indexing fields", "type", fmt.Sprintf("%T", rawObj), "expected", "*discoveryv1.EndpointSlice")
 			return nil
 		}
-		var podUIDs []string
-		for _, subset := range endpoints.Subsets {
-			for _, address := range subset.Addresses {
-				if address.TargetRef != nil && address.TargetRef.Kind == "Pod" {
-					podUIDs = append(podUIDs, string(address.TargetRef.UID))
-				}
-			}
-			for _, address := range subset.NotReadyAddresses {
-				if address.TargetRef != nil && address.TargetRef.Kind == "Pod" {
-					podUIDs = append(podUIDs, string(address.TargetRef.UID))
-				}
-			}
-		}
-
-		return podUIDs
+		return endpointSlicePodUIDs(endpointSlice)
 	})
 	if err != nil {
 		return err

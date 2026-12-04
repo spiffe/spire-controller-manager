@@ -7,7 +7,7 @@ import (
 	"github.com/spiffe/spire-controller-manager/pkg/spireapi"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	corev1 "k8s.io/api/core/v1"
+	discoveryv1 "k8s.io/api/discovery/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 )
@@ -60,36 +60,36 @@ func TestCachedEntryIsValid(t *testing.T) {
 	})
 }
 
-func TestComputeEndpointsRV(t *testing.T) {
+func TestComputeEndpointSlicesRV(t *testing.T) {
 	t.Run("empty list", func(t *testing.T) {
-		assert.Equal(t, "", computeEndpointsRV(nil))
-		assert.Equal(t, "", computeEndpointsRV([]corev1.Endpoints{})) //nolint:staticcheck // deprecated, will be replaced by discoveryv1.EndpointSlice
+		assert.Equal(t, "", computeEndpointSlicesRV(nil))
+		assert.Equal(t, "", computeEndpointSlicesRV([]discoveryv1.EndpointSlice{}))
 	})
 
 	t.Run("single endpoint", func(t *testing.T) {
-		items := []corev1.Endpoints{ //nolint:staticcheck // deprecated, will be replaced by discoveryv1.EndpointSlice
+		items := []discoveryv1.EndpointSlice{
 			{ObjectMeta: metav1.ObjectMeta{ResourceVersion: "100"}},
 		}
-		assert.Equal(t, "100", computeEndpointsRV(items))
+		assert.Equal(t, "100", computeEndpointSlicesRV(items))
 	})
 
 	t.Run("multiple endpoints are comma separated", func(t *testing.T) {
-		items := []corev1.Endpoints{ //nolint:staticcheck // deprecated, will be replaced by discoveryv1.EndpointSlice
+		items := []discoveryv1.EndpointSlice{
 			{ObjectMeta: metav1.ObjectMeta{ResourceVersion: "100"}},
 			{ObjectMeta: metav1.ObjectMeta{ResourceVersion: "200"}},
 			{ObjectMeta: metav1.ObjectMeta{ResourceVersion: "300"}},
 		}
-		assert.Equal(t, "100,200,300", computeEndpointsRV(items))
+		assert.Equal(t, "100,200,300", computeEndpointSlicesRV(items))
 	})
 
 	t.Run("RV change produces different result", func(t *testing.T) {
-		before := []corev1.Endpoints{ //nolint:staticcheck // deprecated, will be replaced by discoveryv1.EndpointSlice
+		before := []discoveryv1.EndpointSlice{
 			{ObjectMeta: metav1.ObjectMeta{ResourceVersion: "100"}},
 		}
-		after := []corev1.Endpoints{ //nolint:staticcheck // deprecated, will be replaced by discoveryv1.EndpointSlice
+		after := []discoveryv1.EndpointSlice{
 			{ObjectMeta: metav1.ObjectMeta{ResourceVersion: "101"}},
 		}
-		assert.NotEqual(t, computeEndpointsRV(before), computeEndpointsRV(after))
+		assert.NotEqual(t, computeEndpointSlicesRV(before), computeEndpointSlicesRV(after))
 	})
 }
 

@@ -10,6 +10,7 @@ import (
 	spirev1alpha1 "github.com/spiffe/spire-controller-manager/api/v1alpha1"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
+	discoveryv1 "k8s.io/api/discovery/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
@@ -43,30 +44,47 @@ func TestRenderPodEntry(t *testing.T) {
 			ServiceAccountName: "test",
 		},
 	}
-	endpointsList := &corev1.EndpointsList{
-		Items: []corev1.Endpoints{ //nolint: staticcheck // Refactor is going be done as part of a https://github.com/spiffe/spire-controller-manager/issues/554
-
+	endpointSliceList := &discoveryv1.EndpointSliceList{
+		Items: []discoveryv1.EndpointSlice{
 			{
 				ObjectMeta: metav1.ObjectMeta{
-					Name:      "endpoint",
+					Name:      "endpoint-abcde",
 					Namespace: "namespace",
+					Labels:    map[string]string{discoveryv1.LabelServiceName: "endpoint"},
+				},
+			},
+			{
+				// A second slice for the same Service must not duplicate its DNS names
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "endpoint-fghij",
+					Namespace: "namespace",
+					Labels:    map[string]string{discoveryv1.LabelServiceName: "endpoint"},
 				},
 			},
 			{
 				ObjectMeta: metav1.ObjectMeta{
-					Name:      "other-endpoint",
+					Name:      "other-endpoint-klmno",
+					Namespace: "namespace",
+					Labels:    map[string]string{discoveryv1.LabelServiceName: "other-endpoint"},
+				},
+			},
+			{
+				// A slice that is not owned by a Service contributes no DNS names
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "unowned",
 					Namespace: "namespace",
 				},
 			},
 		},
 	}
+	serviceNames := []string{"endpoint", "other-endpoint"}
 
 	parsedSpec, err := spirev1alpha1.ParseClusterSPIFFEIDSpec(spec)
 	require.NoError(t, err)
 	td, err := spiffeid.TrustDomainFromString(trustDomain)
 	require.NoError(t, err)
 
-	entry, err := renderPodEntry(parsedSpec, node, pod, endpointsList, td, clusterName, clusterDomain, nil)
+	entry, err := renderPodEntry(parsedSpec, node, pod, endpointSliceList, td, clusterName, clusterDomain, nil)
 	require.NoError(t, err)
 
 	// SPIFFE ID rendered correctly
@@ -88,18 +106,18 @@ func TestRenderPodEntry(t *testing.T) {
 	}
 
 	// DNS names list is as long as expected
-	require.Equal(t, len(spec.DNSNameTemplates)-1+len(endpointsList.Items)*4, len(entry.DNSNames))
+	require.Equal(t, len(spec.DNSNameTemplates)-1+len(serviceNames)*4, len(entry.DNSNames))
 
 	// DNS names templates rendered correctly and are in order
 	require.Equal(t, entry.DNSNames[0], pod.Spec.ServiceAccountName+"."+pod.Namespace+".svc."+clusterDomain)
 	require.Equal(t, entry.DNSNames[1], pod.Name+"."+trustDomain+".svc")
 
 	// Endpoint DNS Names auto populated
-	for _, endpoint := range endpointsList.Items {
-		require.Contains(t, entry.DNSNames, endpoint.Name)
-		require.Contains(t, entry.DNSNames, endpoint.Name+"."+endpoint.Namespace)
-		require.Contains(t, entry.DNSNames, endpoint.Name+"."+endpoint.Namespace+".svc")
-		require.Contains(t, entry.DNSNames, endpoint.Name+"."+endpoint.Namespace+".svc."+clusterDomain)
+	for _, serviceName := range serviceNames {
+		require.Contains(t, entry.DNSNames, serviceName)
+		require.Contains(t, entry.DNSNames, serviceName+".namespace")
+		require.Contains(t, entry.DNSNames, serviceName+".namespace.svc")
+		require.Contains(t, entry.DNSNames, serviceName+".namespace.svc."+clusterDomain)
 	}
 }
 
@@ -130,7 +148,7 @@ func TestJWTTTLInRenderPodEntry(t *testing.T) {
 	td, err := spiffeid.TrustDomainFromString(trustDomain)
 	require.NoError(t, err)
 
-	entry, err := renderPodEntry(parsedSpec, node, pod, &corev1.EndpointsList{}, td, clusterName, clusterDomain, nil)
+	entry, err := renderPodEntry(parsedSpec, node, pod, &discoveryv1.EndpointSliceList{}, td, clusterName, clusterDomain, nil)
 	require.NoError(t, err)
 
 	require.Equal(t, entry.JWTSVIDTTL.Nanoseconds(), spec.JWTTTL.Nanoseconds())
@@ -166,7 +184,7 @@ func TestParentIDTemplateRenderPodEntry(t *testing.T) {
 	td, err := spiffeid.TrustDomainFromString(trustDomain)
 	require.NoError(t, err)
 
-	entry, err := renderPodEntry(parsedSpec, node, pod, &corev1.EndpointsList{}, td, clusterName, clusterDomain, defaultParentIDTemplate)
+	entry, err := renderPodEntry(parsedSpec, node, pod, &discoveryv1.EndpointSliceList{}, td, clusterName, clusterDomain, defaultParentIDTemplate)
 	require.NoError(t, err)
 
 	require.Equal(t, entry.ParentID.String(), fmt.Sprintf("spiffe://%s/spire/agent/x509pop/test.example.org", td))
