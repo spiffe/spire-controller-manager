@@ -517,13 +517,13 @@ func run(mainConfig Config) (err error) {
 			setupLog.Error(err, "unable to create controller", "controller", "Pod")
 			return err
 		}
-		if err = (&controller.EndpointsReconciler{
+		if err = (&controller.EndpointSliceReconciler{
 			Client:           mgr.GetClient(),
 			Scheme:           mgr.GetScheme(),
 			Triggerer:        entryReconciler,
 			IgnoreNamespaces: mainConfig.ignoreNamespacesRegex,
 		}).SetupWithManager(mgr); err != nil {
-			setupLog.Error(err, "unable to create controller", "controller", "Endpoints")
+			setupLog.Error(err, "unable to create controller", "controller", "EndpointSlice")
 			return err
 		}
 	}

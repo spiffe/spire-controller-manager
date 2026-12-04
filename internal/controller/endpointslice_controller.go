@@ -22,15 +22,15 @@ import (
 
 	"github.com/spiffe/spire-controller-manager/pkg/namespace"
 	"github.com/spiffe/spire-controller-manager/pkg/reconciler"
-	corev1 "k8s.io/api/core/v1"
+	discoveryv1 "k8s.io/api/discovery/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 )
 
-// EndpointReconciler reconciles a Pod object
-type EndpointsReconciler struct {
+// EndpointSliceReconciler reconciles an EndpointSlice object
+type EndpointSliceReconciler struct {
 	client.Client
 	Scheme           *runtime.Scheme
 	Triggerer        reconciler.Triggerer
@@ -43,11 +43,11 @@ type EndpointsReconciler struct {
 //+kubebuilder:rbac:groups="",resources=namespaces,verbs=get;list;watch
 //+kubebuilder:rbac:groups="",resources=pods,verbs=get;list;watch
 //+kubebuilder:rbac:groups="",resources=nodes,verbs=get;list;watch
-//+kubebuilder:rbac:groups="",resources=endpoints,verbs=get;list;watch
+//+kubebuilder:rbac:groups=discovery.k8s.io,resources=endpointslices,verbs=get;list;watch
 
 // Reconcile is part of the main kubernetes reconciliation loop which aims to
 // move the current state of the cluster closer to the desired state.
-func (r *EndpointsReconciler) Reconcile(ctx context.Context, req ctrl.Request) (_ ctrl.Result, err error) {
+func (r *EndpointSliceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (_ ctrl.Result, err error) {
 	if namespace.IsIgnored(r.IgnoreNamespaces, req.Namespace) {
 		return ctrl.Result{}, nil
 	}
@@ -59,9 +59,37 @@ func (r *EndpointsReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 }
 
 // SetupWithManager sets up the controller with the Manager.
-func (r *EndpointsReconciler) SetupWithManager(mgr ctrl.Manager) error {
+func (r *EndpointSliceReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
-		For(&corev1.Endpoints{}). //nolint: staticcheck // Refactor is going be done as part of a https://github.com/spiffe/spire-controller-manager/issues/554
-
+		For(&discoveryv1.EndpointSlice{}).
 		Complete(r)
+}
+
+// endpointSlicePodUIDs returns the UIDs of the Pods referenced by the
+// endpoints of an EndpointSlice. It mirrors the set of Pods that the
+// deprecated Endpoints API lists under addresses and notReadyAddresses:
+// terminating endpoints are skipped unless they are still ready, which is
+// only the case when the Service publishes not-ready addresses.
+func endpointSlicePodUIDs(endpointSlice *discoveryv1.EndpointSlice) []string {
+	var podUIDs []string
+	seen := make(map[string]struct{})
+	for _, endpoint := range endpointSlice.Endpoints {
+		if endpoint.TargetRef == nil || endpoint.TargetRef.Kind != "Pod" || endpoint.TargetRef.UID == "" {
+			continue
+		}
+		if isTrue(endpoint.Conditions.Terminating) && !isTrue(endpoint.Conditions.Ready) {
+			continue
+		}
+		uid := string(endpoint.TargetRef.UID)
+		if _, ok := seen[uid]; ok {
+			continue
+		}
+		seen[uid] = struct{}{}
+		podUIDs = append(podUIDs, uid)
+	}
+	return podUIDs
+}
+
+func isTrue(b *bool) bool {
+	return b != nil && *b
 }
