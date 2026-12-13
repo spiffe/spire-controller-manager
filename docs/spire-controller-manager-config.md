@@ -27,6 +27,12 @@ the following fields are defined:
 | `grpc`                               | OPTIONAL |                                                  | Allows configuring the GRPC config used when connecting to the SPIRE server API.                                                                                                                              |
 | `tlsConfig`                         | OPTIONAL |                                                  | TLS security config for terminating endpoints such as the admission webhook server. When unset, the minimum TLS version defaults to TLS 1.2.                                                                                  |
 
+### Tuning idle reconciliation
+
+After each reconciliation, the controller waits up to `gcInterval` before reconciling again. A change that triggers reconciliation wakes it earlier. The entry reconciler lists registrations from the SPIRE server on each pass, even when the desired entries have not changed.
+
+For a large set of registrations, increasing `gcInterval` reduces these periodic reads while the controller is idle. Choose an interval that still meets your recovery needs: a change made directly to SPIRE may go uncorrected until the next periodic pass if no other event triggers reconciliation.
+
 ### TLS Config
 
 The `tlsConfig` block applies only to TLS-terminating endpoints (currently the admission webhook server).
