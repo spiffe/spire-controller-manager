@@ -12,7 +12,7 @@ require (
 	github.com/onsi/gomega v1.45.0
 	github.com/prometheus/client_golang v1.25.0
 	github.com/spiffe/go-spiffe/v2 v2.10.0
-	github.com/spiffe/spire-api-sdk v1.16.0
+	github.com/spiffe/spire-api-sdk v1.16.1
 	github.com/stretchr/testify v1.12.1
 	go.uber.org/zap v1.28.0
 	google.golang.org/grpc v1.85.0
