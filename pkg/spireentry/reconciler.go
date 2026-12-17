@@ -37,6 +37,7 @@ import (
 	"github.com/spiffe/go-spiffe/v2/spiffeid"
 	"google.golang.org/grpc/codes"
 	corev1 "k8s.io/api/core/v1"
+	discoveryv1 "k8s.io/api/discovery/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/labels"
@@ -144,7 +145,7 @@ type cachedEntry struct {
 	podRV       string // Pod RV
 	nodeRV      string // Node RV
 	specHash    string // Hash of ClusterSPIFFEID spec
-	endpointsRV string // Concatenated Endpoints RVs
+	endpointsRV string // Concatenated EndpointSlice RVs
 }
 
 // isValid checks whether the cached entry is still fresh by comparing
@@ -563,10 +564,10 @@ func computeObjectHash(obj any) (string, error) {
 	return hex.EncodeToString(h[:]), nil
 }
 
-// computeEndpointsRV builds a compact string from individual Endpoint
+// computeEndpointSlicesRV builds a compact string from individual EndpointSlice
 // ResourceVersions. This is much cheaper than JSON-serializing the full objects
 // and is sufficient for change detection since RV changes on any mutation.
-func computeEndpointsRV(items []corev1.Endpoints) string { //nolint:staticcheck
+func computeEndpointSlicesRV(items []discoveryv1.EndpointSlice) string {
 	var sb strings.Builder
 	for i, item := range items {
 		if i > 0 {
@@ -589,21 +590,21 @@ func (r *entryReconciler) renderPodEntry(ctx context.Context, spec *spirev1alpha
 		return nil, fmt.Errorf("node %s not found in cache", pod.Spec.NodeName)
 	}
 
-	endpointsList := &corev1.EndpointsList{}
+	endpointSliceList := &discoveryv1.EndpointSliceList{}
 	if spec.AutoPopulateDNSNames {
-		if err := r.config.K8sClient.List(ctx, endpointsList, client.InNamespace(pod.Namespace), client.MatchingFields{reconciler.EndpointUID: string(pod.UID)}); err != nil && !apierrors.IsNotFound(err) {
+		if err := r.config.K8sClient.List(ctx, endpointSliceList, client.InNamespace(pod.Namespace), client.MatchingFields{reconciler.EndpointUID: string(pod.UID)}); err != nil && !apierrors.IsNotFound(err) {
 			return nil, err
 		}
 	}
 
 	if r.renderCache != nil {
 		// 1. Get rendered entry from cache
-		endpointsRV := computeEndpointsRV(endpointsList.Items)
+		endpointsRV := computeEndpointSlicesRV(endpointSliceList.Items)
 		if cached, ok := r.renderCache.Get(podEntryCacheKey(pod.UID)); ok && cached.isValid(pod.ResourceVersion, node.ResourceVersion, specHash, endpointsRV) {
 			return cached.entry, nil
 		}
 		// 2. Perform render entry if cache miss
-		entry, err := renderPodEntry(spec, node, pod, endpointsList, r.config.TrustDomain, r.config.ClusterName, r.config.ClusterDomain, r.config.ParentIDTemplate)
+		entry, err := renderPodEntry(spec, node, pod, endpointSliceList, r.config.TrustDomain, r.config.ClusterName, r.config.ClusterDomain, r.config.ParentIDTemplate)
 		if err != nil {
 			return nil, err
 		}
@@ -618,7 +619,7 @@ func (r *entryReconciler) renderPodEntry(ctx context.Context, spec *spirev1alpha
 		return entry, nil
 	}
 
-	return renderPodEntry(spec, node, pod, endpointsList, r.config.TrustDomain, r.config.ClusterName, r.config.ClusterDomain, r.config.ParentIDTemplate)
+	return renderPodEntry(spec, node, pod, endpointSliceList, r.config.TrustDomain, r.config.ClusterName, r.config.ClusterDomain, r.config.ParentIDTemplate)
 }
 
 func (r *entryReconciler) createEntries(ctx context.Context, declaredEntries []declaredEntry) {

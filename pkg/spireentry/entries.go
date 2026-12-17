@@ -28,7 +28,9 @@ import (
 	spirev1alpha1 "github.com/spiffe/spire-controller-manager/api/v1alpha1"
 	"github.com/spiffe/spire-controller-manager/pkg/spireapi"
 	corev1 "k8s.io/api/core/v1"
+	discoveryv1 "k8s.io/api/discovery/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 )
 
 var defaultParentIDTemplate = template.Must(template.New("defaultParentIDTemplate").Parse("spiffe://{{ .TrustDomain }}/spire/agent/k8s_psat/{{ .ClusterName }}/{{ .NodeMeta.UID }}"))
@@ -80,7 +82,7 @@ func renderStaticEntry(spec *spirev1alpha1.ClusterStaticEntrySpec, trustDomain s
 	}, nil
 }
 
-func renderPodEntry(spec *spirev1alpha1.ParsedClusterSPIFFEIDSpec, node *corev1.Node, pod *corev1.Pod, endpointsList *corev1.EndpointsList, trustDomain spiffeid.TrustDomain, clusterName, clusterDomain string, parentIDTemplate *template.Template) (*spireapi.Entry, error) {
+func renderPodEntry(spec *spirev1alpha1.ParsedClusterSPIFFEIDSpec, node *corev1.Node, pod *corev1.Pod, endpointSliceList *discoveryv1.EndpointSliceList, trustDomain spiffeid.TrustDomain, clusterName, clusterDomain string, parentIDTemplate *template.Template) (*spireapi.Entry, error) {
 	// We uniquely target the Pod running on the Node. The former is done
 	// via the k8s:pod-uid selector, the latter via the parent ID.
 	selectors := []spireapi.Selector{
@@ -117,7 +119,7 @@ func renderPodEntry(spec *spirev1alpha1.ParsedClusterSPIFFEIDSpec, node *corev1.
 	if err != nil {
 		return nil, err
 	}
-	dnsNames = appendIfNotExists(dnsNames, dnsNamesSet, dnsNamesFromEndpoints(endpointsList, clusterDomain)...)
+	dnsNames = appendIfNotExists(dnsNames, dnsNamesSet, dnsNamesFromEndpointSlices(endpointSliceList, clusterDomain)...)
 
 	for _, workloadSelectorTemplate := range spec.WorkloadSelectorTemplates {
 		selector, err := renderSelector(workloadSelectorTemplate, data)
@@ -187,16 +189,27 @@ func renderDNSName(tmpl *template.Template, data *templateData) (string, error) 
 	return rendered, nil
 }
 
-func dnsNamesFromEndpoints(endpointsList *corev1.EndpointsList, clusterDomain string) []string {
+func dnsNamesFromEndpointSlices(endpointSliceList *discoveryv1.EndpointSliceList, clusterDomain string) []string {
+	// A Service can be backed by several EndpointSlices, so collect the
+	// unique Service names before rendering the DNS names.
+	serviceNames := make(map[types.NamespacedName]struct{})
+	for _, endpointSlice := range endpointSliceList.Items {
+		serviceName := endpointSlice.Labels[discoveryv1.LabelServiceName]
+		if serviceName == "" {
+			continue
+		}
+		serviceNames[types.NamespacedName{Namespace: endpointSlice.Namespace, Name: serviceName}] = struct{}{}
+	}
+
 	var dnsNames []string
-	for _, endpoint := range endpointsList.Items {
+	for service := range serviceNames {
 		dnsNames = append(dnsNames,
-			endpoint.Name,
-			endpoint.Name+"."+endpoint.Namespace,
-			endpoint.Name+"."+endpoint.Namespace+".svc",
+			service.Name,
+			service.Name+"."+service.Namespace,
+			service.Name+"."+service.Namespace+".svc",
 		)
 		if clusterDomain != "" {
-			dnsNames = append(dnsNames, endpoint.Name+"."+endpoint.Namespace+".svc."+clusterDomain)
+			dnsNames = append(dnsNames, service.Name+"."+service.Namespace+".svc."+clusterDomain)
 		}
 	}
 
